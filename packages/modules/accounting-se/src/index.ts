@@ -62,6 +62,8 @@ export {
   paymentToVerification,
   billApprovedToVerification,
   billPaymentToVerification,
+  expenseClaimApprovedToVerification,
+  expenseReimbursementToVerification,
 } from "./translator.js";
 
 export type { SieCompanyInfo, SieFiscalYear } from "./sie.js";

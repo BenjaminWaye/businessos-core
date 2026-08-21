@@ -15,6 +15,7 @@
  */
 
 import type { Bill, BillPayment, Invoice, Payment } from "@businessos/kernel";
+import type { ExpenseClaim, ExpenseReimbursement } from "@businessos/expenses";
 import type { CreateVerificationInput } from "./commands.js";
 import type { VerificationRow } from "./types.js";
 
@@ -82,6 +83,43 @@ export function billPaymentToVerification(billPayment: BillPayment, sourceEventI
   return {
     date: billPayment.registeredAt.slice(0, 10),
     description: `Payment made for bill ${billPayment.billId}`,
+    sourceEventId,
+    rows,
+  };
+}
+
+/**
+ * ExpenseClaimApproved -> Dr Övriga externa kostnader (6991) / Cr Övriga
+ * kortfristiga skulder (2890). An approved claim is a liability to the
+ * claimant (a debt owed to them, exactly like a supplier bill) until it's
+ * reimbursed — no VAT split, since a claim is a lump reimbursable amount,
+ * not a purchase with its own invoice line.
+ */
+export function expenseClaimApprovedToVerification(claim: ExpenseClaim, sourceEventId: string): Draft {
+  const rows: VerificationRow[] = [
+    { account: "6991", debit: claim.amount, credit: 0 },
+    { account: "2890", debit: 0, credit: claim.amount },
+  ];
+  return {
+    date: claim.createdAt.slice(0, 10),
+    description: `Expense claim approved for ${claim.claimantName}`,
+    sourceEventId,
+    rows,
+  };
+}
+
+/** ExpenseReimbursementRegistered -> Dr Övriga kortfristiga skulder (2890) / Cr Bank (1930). */
+export function expenseReimbursementToVerification(
+  reimbursement: ExpenseReimbursement,
+  sourceEventId: string,
+): Draft {
+  const rows: VerificationRow[] = [
+    { account: "2890", debit: reimbursement.amount, credit: 0 },
+    { account: "1930", debit: 0, credit: reimbursement.amount },
+  ];
+  return {
+    date: reimbursement.registeredAt.slice(0, 10),
+    description: `Reimbursement paid for expense claim ${reimbursement.expenseClaimId}`,
     sourceEventId,
     rows,
   };

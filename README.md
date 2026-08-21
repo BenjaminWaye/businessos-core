@@ -50,7 +50,7 @@ createdb businessos
 createdb businessos_test
 pnpm install
 pnpm migrate                  # applies infrastructure/migrations/ to DATABASE_URL
-pnpm test                     # 112 tests across kernel / accounting-se / workflows / api
+pnpm test                     # 195 tests across kernel / expenses / payroll / workflows / accounting-se / api
 pnpm demo                     # walks through a customer + invoice lifecycle by hand, prints state
 pnpm dev:api                  # starts the HTTP API on http://localhost:3001
 ```
@@ -150,9 +150,17 @@ GET  /accounting/vat-report?companyId=...&periodStart=...&periodEnd=...
 GET  /accounting/sie?companyId=...&fiscalYearId=...&orgNumber=...&name=...     -> text/plain SIE4 file
 ```
 
-Postings are never automatic — `POST /accounting/verifications` is how
-something becomes a ledger entry. Nothing in `/invoices` or `/payments`
-touches the ledger by itself (yet).
+`POST /accounting/verifications` still exists for manual entries, but the
+sales/purchase/expense lifecycle also posts itself automatically: sending
+an invoice or registering a payment against it, approving a bill or paying
+it, and approving or reimbursing an expense claim, each append their own
+ledger verification in the same request (see `translator.ts` for the
+account mapping and `app.ts` for the wiring). Every auto-posted verification
+carries `sourceEventId` pointing at the business event that produced it, so
+the audit trail always shows why an entry exists. VAT is assumed to be the
+Swedish standard 25% and invoice/bill `amount` is treated as VAT-inclusive;
+per-line VAT rates and a configurable account mapping are not yet
+supported.
 
 ### Workflows & tasks
 
