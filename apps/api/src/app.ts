@@ -162,7 +162,7 @@ export function createApp(pool: Pool): express.Express {
     await reactToEvent(store, stored!, WORKFLOW_REGISTRY, workflowDeps);
     const after = await replayCompany(store, companyId);
     const sentInvoice = after.invoices.find((i) => i.id === invoice.id)!;
-    await autoPost(companyId, invoiceSentToVerification(sentInvoice, stored!.id));
+    await autoPost(companyId, invoiceSentToVerification(sentInvoice, stored!.id, stored!.occurredAt));
     res.status(200).json({ invoiceId: invoice.id, status: "sent" });
   }));
 
@@ -208,7 +208,7 @@ export function createApp(pool: Pool): express.Express {
     const [stored] = await store.append([draft]);
     const after = await replayCompany(store, companyId);
     const approvedBill = after.bills.find((b) => b.id === bill.id)!;
-    await autoPost(companyId, billApprovedToVerification(approvedBill, stored!.id));
+    await autoPost(companyId, billApprovedToVerification(approvedBill, stored!.id, stored!.occurredAt));
     res.status(200).json({ billId: bill.id, status: "approved" });
   }));
 
@@ -416,7 +416,7 @@ export function createApp(pool: Pool): express.Express {
     const [stored] = await store.append([draft]);
     const after = await replayExpenses(store, companyId);
     const approvedClaim = after.claims.find((c) => c.id === claim.id)!;
-    await autoPost(companyId, expenseClaimApprovedToVerification(approvedClaim, stored!.id));
+    await autoPost(companyId, expenseClaimApprovedToVerification(approvedClaim, stored!.id, stored!.occurredAt));
     res.status(200).json({ expenseClaimId: claim.id, status: "approved" });
   }));
 

@@ -157,7 +157,9 @@ it, and approving or reimbursing an expense claim, each append their own
 ledger verification in the same request (see `translator.ts` for the
 account mapping and `app.ts` for the wiring). Every auto-posted verification
 carries `sourceEventId` pointing at the business event that produced it, so
-the audit trail always shows why an entry exists. VAT is assumed to be the
+the audit trail always shows why an entry exists, and is dated by that
+event's own `occurredAt` (send date, approval date, ...), never by the
+entity's original creation timestamp. VAT is assumed to be the
 Swedish standard 25% and invoice/bill `amount` is treated as VAT-inclusive;
 per-line VAT rates and a configurable account mapping are not yet
 supported.
