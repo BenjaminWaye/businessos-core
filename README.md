@@ -28,6 +28,7 @@ Command → Event → (append to log) → Projection (pure fold) → State
 | [`packages/workflows`](packages/workflows) | Deterministic workflow + task engine. Converts business events (e.g. `InvoiceCreated`) into tracked tasks (e.g. `SendInvoiceTask`) with a full lifecycle, without ever executing anything itself. |
 | [`packages/modules/expenses`](packages/modules/expenses) | Employee expense claims: submit → approve → reimburse, modeled directly on the kernel's Bill/BillPayment lifecycle. Reuses the kernel's event log; the kernel has no idea this exists. |
 | [`packages/modules/payroll`](packages/modules/payroll) | Swedish payroll: employees, payroll runs, payslips generated from Skatteverket's real 2026 monthly withholding tables and age-banded employer fee rates. Covers generate → adjust → lock only (tax declaration/payment/ledger-booking are a later phase). Reuses the kernel's event log; the kernel has no idea this exists. |
+| [`packages/modules/bank`](packages/modules/bank) | Bank feed & reconciliation: import transactions from a CSV statement or a live Enable Banking (PSD2) connection, and match them against verifications accounting-se already posted. Reuses the kernel's event log; the kernel has no idea this exists. |
 | [`apps/api`](apps/api) | Express HTTP layer over all of the above. No business logic of its own — every route loads state, calls a command, appends, responds. **This is what a UI should talk to.** |
 
 Each package also fully explains its own design decisions in its source
@@ -35,10 +36,13 @@ comments and tests — this README is the map, not the territory.
 
 ### What's deliberately NOT here yet
 
-No AI, no external execution (bank integrations, BankID, email sending, OCR),
-no payroll, no UI. The workflow engine only ever *creates tasks* — it never
-calls an external system. That's the next layer (execution agents), not yet
-built.
+No AI, no BankID, no email sending, no OCR, no UI. The workflow engine only
+ever *creates tasks* — it never calls an external system. That's the next
+layer (execution agents), not yet built. The bank module's CSV/matching path
+is real and tested; its live Enable Banking connection is real code but
+needs the company's own registered application credentials to actually go
+live (see "Bank feed" below) — it hasn't been exercised against a live
+sandbox in this repo.
 
 ## Quick start
 
@@ -50,7 +54,7 @@ createdb businessos
 createdb businessos_test
 pnpm install
 pnpm migrate                  # applies infrastructure/migrations/ to DATABASE_URL
-pnpm test                     # 195 tests across kernel / expenses / payroll / workflows / accounting-se / api
+pnpm test                     # 226 tests across kernel / expenses / payroll / workflows / accounting-se / bank / api
 pnpm demo                     # walks through a customer + invoice lifecycle by hand, prints state
 pnpm dev:api                  # starts the HTTP API on http://localhost:3001
 ```
@@ -164,6 +168,51 @@ Swedish standard 25% and invoice/bill `amount` is treated as VAT-inclusive;
 per-line VAT rates and a configurable account mapping are not yet
 supported.
 
+### Bank feed & reconciliation
+
+```
+POST /bank/transactions/import-csv  { companyId, accountCode, csv }  -> { imported: number }
+GET  /bank/transactions?companyId=...&accountCode=...                -> BankTransaction[]
+GET  /bank/transactions/suggested-matches?companyId=...               -> MatchCandidate[]
+POST /bank/transactions/:id/match    { companyId, verificationId }   -> { transactionId, matchedVerificationId }
+POST /bank/transactions/:id/unmatch  { companyId }                    -> { transactionId, matchedVerificationId: null }
+```
+
+Importing a transaction never posts to the ledger — it's a raw fact from
+outside the company, reconciled against verifications accounting-se already
+posted (via auto-posting or a manual entry). `csv` is the statement text
+itself (a `date,description,amount` header, Swedish bank column names also
+recognized); re-uploading an overlapping statement is safe, duplicate rows
+are silently dropped by a stable hash of (account, date, amount,
+description) — the route 400s only if *every* row in a batch was already
+imported. `GET /bank/transactions/suggested-matches` proposes matches by
+amount + account + date proximity (±7 days; same-or-next-day is `"exact"`,
+further out is `"likely"`) — a human still confirms via `POST
+.../:id/match`.
+
+**Live bank connection (Enable Banking):**
+
+```
+POST /bank/connect                       { companyId, redirectUrl, country, aspspName } -> { url, authorizationId }
+POST /bank/sessions                      { authorizationCode }                          -> { sessionId, accounts }
+POST /bank/accounts/:externalAccountId/sync  { companyId, accountCode, dateFrom? }       -> { imported: number }
+```
+
+These return `501` until you set `ENABLE_BANKING_APP_ID` and
+`ENABLE_BANKING_PRIVATE_KEY` in `.env`. To get them: sign up free at
+[enablebanking.com](https://enablebanking.com) (chosen over GoCardless Bank
+Account Data, which closed to new signups in mid-2025 — Enable Banking's
+"Restricted Production" tier is free for accounts you link yourself, no paid
+plan needed to get started, and has strong Swedish bank coverage), generate
+an RSA keypair, register the certificate against a new application in their
+control panel, and set the app id + private key (PEM, `\n`-escaped is fine)
+as env vars. `/bank/accounts/:externalAccountId/sync` feeds straight into
+the same `importTransactions` path as CSV, so matching and reconciliation
+work identically regardless of source. This client is written against
+Enable Banking's documented API contract but hasn't been exercised against
+their live sandbox in this repo — there's no registered application to test
+with here.
+
 ### Workflows & tasks
 
 ```
@@ -220,6 +269,7 @@ packages/kernel/                    event store, command/projection/replay core 
 packages/modules/accounting-se/     Swedish accounting module — reuses the kernel's event store
 packages/modules/expenses/          employee expense claims — reuses the kernel's event store
 packages/modules/payroll/           Swedish payroll (employees, runs, payslips) — reuses the kernel's event store
+packages/modules/bank/              bank feed & reconciliation (CSV + Enable Banking) — reuses the kernel's event store
 packages/workflows/                 deterministic workflow + task engine — reuses the kernel's event store
 apps/api/                           HTTP API over the kernel + modules — what a UI talks to
 infrastructure/migrations/          raw SQL migrations
@@ -234,6 +284,8 @@ started:
 2. ✅ Business domain core (customers, suppliers, invoices, bills, payments)
 3. ✅ Swedish accounting module (BAS, double-entry, VAT, SIE4)
 4. ✅ Deterministic workflow + task engine
-5. ⬜ Execution agents (the layer that actually *does* things — bank/BankID/email — driven by tasks this repo already creates)
+5. ✅ Auto-posting — invoices, bills, and expense claims post their own ledger entries; no more manual verification calls for the common paths
+6. ✅ Bank feed & reconciliation — CSV import + matching everywhere, live Enable Banking connection code-complete pending real credentials
+7. ⬜ Execution agents (the layer that actually *does* things — BankID/email — driven by tasks this repo already creates)
 
 A UI is being built as a separate project against the API described above.
