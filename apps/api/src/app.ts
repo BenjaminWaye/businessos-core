@@ -36,6 +36,12 @@ import {
   balanceSheet,
   computeVatReport,
   exportSie4,
+  invoiceSentToVerification,
+  paymentToVerification,
+  billApprovedToVerification,
+  billPaymentToVerification,
+  expenseClaimApprovedToVerification,
+  expenseReimbursementToVerification,
   defaultDeps as accountingDefaultDeps,
 } from "@businessos/accounting-se";
 import {
@@ -81,6 +87,23 @@ export function createApp(pool: Pool): express.Express {
       throw new HttpError(400, "companyId is required");
     }
     return value;
+  }
+
+  /**
+   * Auto-posting: translate a just-appended business fact into a ledger
+   * verification and append it too, in the same request. This is the only
+   * thing that stands between "the ledger" and "a diary of things a human
+   * remembered to also type into the ledger" — every route below that
+   * changes AR/AP/cash state calls this immediately after appending its own
+   * domain event, mirroring how `reactToEvent` drives the workflow engine.
+   */
+  async function autoPost(
+    companyId: string,
+    draft: { date: string; description: string; sourceEventId?: string | null; rows: { account: string; debit: number; credit: number }[] },
+  ): Promise<void> {
+    const accounting = await replayAccounting(store, companyId);
+    const verification = createVerification(accounting, { companyId, ...draft }, accountingDeps);
+    await store.append([verification]);
   }
 
   app.post("/customers", asyncRoute(async (req, res) => {
@@ -137,6 +160,9 @@ export function createApp(pool: Pool): express.Express {
     const draft = sendInvoice(invoice, { companyId }, deps);
     const [stored] = await store.append([draft]);
     await reactToEvent(store, stored!, WORKFLOW_REGISTRY, workflowDeps);
+    const after = await replayCompany(store, companyId);
+    const sentInvoice = after.invoices.find((i) => i.id === invoice.id)!;
+    await autoPost(companyId, invoiceSentToVerification(sentInvoice, stored!.id, stored!.occurredAt));
     res.status(200).json({ invoiceId: invoice.id, status: "sent" });
   }));
 
@@ -151,6 +177,8 @@ export function createApp(pool: Pool): express.Express {
     const [stored] = await store.append([draft]);
     await reactToEvent(store, stored!, WORKFLOW_REGISTRY, workflowDeps);
     const after = await replayCompany(store, company);
+    const payment = after.payments.find((p) => p.invoiceId === invoiceId && p.id === draft.payload.paymentId)!;
+    await autoPost(company, paymentToVerification(payment, stored!.id));
     res.status(201).json(after.invoices.find((i) => i.id === invoiceId));
   }));
 
@@ -177,7 +205,10 @@ export function createApp(pool: Pool): express.Express {
     if (!bill) throw new HttpError(404, "bill not found");
 
     const draft = approveBill(bill, { companyId }, deps);
-    await store.append([draft]);
+    const [stored] = await store.append([draft]);
+    const after = await replayCompany(store, companyId);
+    const approvedBill = after.bills.find((b) => b.id === bill.id)!;
+    await autoPost(companyId, billApprovedToVerification(approvedBill, stored!.id, stored!.occurredAt));
     res.status(200).json({ billId: bill.id, status: "approved" });
   }));
 
@@ -189,8 +220,10 @@ export function createApp(pool: Pool): express.Express {
     if (!bill) throw new HttpError(404, "bill not found");
 
     const draft = registerBillPayment(bill, { companyId: company, amount }, deps);
-    await store.append([draft]);
+    const [stored] = await store.append([draft]);
     const after = await replayCompany(store, company);
+    const billPayment = after.billPayments.find((p) => p.id === draft.payload.billPaymentId)!;
+    await autoPost(company, billPaymentToVerification(billPayment, stored!.id));
     res.status(201).json(after.bills.find((b) => b.id === billId));
   }));
 
@@ -380,7 +413,10 @@ export function createApp(pool: Pool): express.Express {
     if (!claim) throw new HttpError(404, "expense claim not found");
 
     const draft = approveExpenseClaim(claim, { companyId }, expensesDeps);
-    await store.append([draft]);
+    const [stored] = await store.append([draft]);
+    const after = await replayExpenses(store, companyId);
+    const approvedClaim = after.claims.find((c) => c.id === claim.id)!;
+    await autoPost(companyId, expenseClaimApprovedToVerification(approvedClaim, stored!.id, stored!.occurredAt));
     res.status(200).json({ expenseClaimId: claim.id, status: "approved" });
   }));
 
@@ -392,8 +428,10 @@ export function createApp(pool: Pool): express.Express {
     if (!claim) throw new HttpError(404, "expense claim not found");
 
     const draft = registerExpenseReimbursement(claim, { companyId: company, amount }, expensesDeps);
-    await store.append([draft]);
+    const [stored] = await store.append([draft]);
     const after = await replayExpenses(store, company);
+    const reimbursement = after.reimbursements.find((r) => r.id === draft.payload.reimbursementId)!;
+    await autoPost(company, expenseReimbursementToVerification(reimbursement, stored!.id));
     res.status(201).json(after.claims.find((c) => c.id === expenseClaimId));
   }));
 

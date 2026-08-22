@@ -15,6 +15,7 @@
  */
 
 import type { Bill, BillPayment, Invoice, Payment } from "@businessos/kernel";
+import type { ExpenseClaim, ExpenseReimbursement } from "@businessos/expenses";
 import type { CreateVerificationInput } from "./commands.js";
 import type { VerificationRow } from "./types.js";
 
@@ -27,8 +28,15 @@ function splitVat(gross: number): { net: number; vat: number } {
 
 type Draft = Omit<CreateVerificationInput, "companyId">;
 
-/** InvoiceSent -> Dr Kundfordringar (1510) / Cr Försäljning (3001) + Utgående moms (2611). */
-export function invoiceSentToVerification(invoice: Invoice, sourceEventId: string): Draft {
+/**
+ * InvoiceSent -> Dr Kundfordringar (1510) / Cr Försäljning (3001) + Utgående moms (2611).
+ *
+ * `date` must be the InvoiceSent event's own `occurredAt` (not
+ * `invoice.createdAt`) — the invoice entity never records when it was sent,
+ * only when it was created, and those can be days apart. Dating the entry
+ * by creation would post revenue into the wrong accounting period.
+ */
+export function invoiceSentToVerification(invoice: Invoice, sourceEventId: string, date: string): Draft {
   const { net, vat } = splitVat(invoice.amount);
   const rows: VerificationRow[] = [
     { account: "1510", debit: invoice.amount, credit: 0 },
@@ -36,7 +44,7 @@ export function invoiceSentToVerification(invoice: Invoice, sourceEventId: strin
     { account: "2611", debit: 0, credit: vat },
   ];
   return {
-    date: invoice.createdAt.slice(0, 10),
+    date: date.slice(0, 10),
     description: `Invoice sent to customer ${invoice.customerId}`,
     sourceEventId,
     rows,
@@ -57,8 +65,14 @@ export function paymentToVerification(payment: Payment, sourceEventId: string): 
   };
 }
 
-/** BillApproved -> Dr Inköp (4010) + Ingående moms (2641) / Cr Leverantörsskulder (2440). */
-export function billApprovedToVerification(bill: Bill, sourceEventId: string): Draft {
+/**
+ * BillApproved -> Dr Inköp (4010) + Ingående moms (2641) / Cr Leverantörsskulder (2440).
+ *
+ * `date` must be the BillApproved event's own `occurredAt` (not
+ * `bill.createdAt`, which is when the bill was *received*, not approved) —
+ * same reasoning as `invoiceSentToVerification`.
+ */
+export function billApprovedToVerification(bill: Bill, sourceEventId: string, date: string): Draft {
   const { net, vat } = splitVat(bill.amount);
   const rows: VerificationRow[] = [
     { account: "4010", debit: net, credit: 0 },
@@ -66,7 +80,7 @@ export function billApprovedToVerification(bill: Bill, sourceEventId: string): D
     { account: "2440", debit: 0, credit: bill.amount },
   ];
   return {
-    date: bill.createdAt.slice(0, 10),
+    date: date.slice(0, 10),
     description: `Bill approved from supplier ${bill.supplierId}`,
     sourceEventId,
     rows,
@@ -82,6 +96,43 @@ export function billPaymentToVerification(billPayment: BillPayment, sourceEventI
   return {
     date: billPayment.registeredAt.slice(0, 10),
     description: `Payment made for bill ${billPayment.billId}`,
+    sourceEventId,
+    rows,
+  };
+}
+
+/**
+ * ExpenseClaimApproved -> Dr Övriga externa kostnader (6991) / Cr Övriga
+ * kortfristiga skulder (2890). An approved claim is a liability to the
+ * claimant (a debt owed to them, exactly like a supplier bill) until it's
+ * reimbursed — no VAT split, since a claim is a lump reimbursable amount,
+ * not a purchase with its own invoice line.
+ */
+export function expenseClaimApprovedToVerification(claim: ExpenseClaim, sourceEventId: string, date: string): Draft {
+  const rows: VerificationRow[] = [
+    { account: "6991", debit: claim.amount, credit: 0 },
+    { account: "2890", debit: 0, credit: claim.amount },
+  ];
+  return {
+    date: date.slice(0, 10),
+    description: `Expense claim approved for ${claim.claimantName}`,
+    sourceEventId,
+    rows,
+  };
+}
+
+/** ExpenseReimbursementRegistered -> Dr Övriga kortfristiga skulder (2890) / Cr Bank (1930). */
+export function expenseReimbursementToVerification(
+  reimbursement: ExpenseReimbursement,
+  sourceEventId: string,
+): Draft {
+  const rows: VerificationRow[] = [
+    { account: "2890", debit: reimbursement.amount, credit: 0 },
+    { account: "1930", debit: 0, credit: reimbursement.amount },
+  ];
+  return {
+    date: reimbursement.registeredAt.slice(0, 10),
+    description: `Reimbursement paid for expense claim ${reimbursement.expenseClaimId}`,
     sourceEventId,
     rows,
   };

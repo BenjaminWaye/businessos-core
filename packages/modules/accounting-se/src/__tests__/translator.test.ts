@@ -62,9 +62,12 @@ const billPayment: BillPayment = {
   registeredAt: "2026-02-15T00:00:00.000Z",
 };
 
+const sentAt = "2026-02-08T00:00:00.000Z";
+const approvedAt = "2026-02-09T00:00:00.000Z";
+
 describe("invoiceSentToVerification", () => {
   it("is balanced and splits the gross amount into 80% net + 20% VAT", () => {
-    const draft = invoiceSentToVerification(invoice, "evt-1");
+    const draft = invoiceSentToVerification(invoice, "evt-1", sentAt);
     const totals = sumRows(draft.rows);
     expect(totals.debit).toBe(totals.credit);
     expect(totals.debit).toBe(invoice.amount);
@@ -77,7 +80,12 @@ describe("invoiceSentToVerification", () => {
   });
 
   it("carries the source event id for audit purposes", () => {
-    expect(invoiceSentToVerification(invoice, "evt-1").sourceEventId).toBe("evt-1");
+    expect(invoiceSentToVerification(invoice, "evt-1", sentAt).sourceEventId).toBe("evt-1");
+  });
+
+  it("dates the entry by when the invoice was sent, not when it was created", () => {
+    expect(invoice.createdAt.slice(0, 10)).not.toBe(sentAt.slice(0, 10));
+    expect(invoiceSentToVerification(invoice, "evt-1", sentAt).date).toBe("2026-02-08");
   });
 });
 
@@ -96,7 +104,7 @@ describe("paymentToVerification", () => {
 
 describe("billApprovedToVerification", () => {
   it("is balanced and splits the gross amount into net purchase + input VAT", () => {
-    const draft = billApprovedToVerification(bill, "evt-3");
+    const draft = billApprovedToVerification(bill, "evt-3", approvedAt);
     const totals = sumRows(draft.rows);
     expect(totals.debit).toBe(totals.credit);
     expect(totals.debit).toBe(bill.amount);
@@ -104,6 +112,11 @@ describe("billApprovedToVerification", () => {
     const net = draft.rows.find((r) => r.account === "4010")!.debit;
     const vat = draft.rows.find((r) => r.account === "2641")!.debit;
     expect(net + vat).toBe(bill.amount);
+  });
+
+  it("dates the entry by when the bill was approved, not when it was received", () => {
+    expect(bill.createdAt.slice(0, 10)).not.toBe(approvedAt.slice(0, 10));
+    expect(billApprovedToVerification(bill, "evt-3", approvedAt).date).toBe("2026-02-09");
   });
 });
 
@@ -119,7 +132,7 @@ describe("billPaymentToVerification", () => {
 describe("VAT split exactness", () => {
   it("net + vat equals the gross amount for a range of odd amounts", () => {
     for (const amount of [1, 3, 7, 99, 101, 12345, 999999]) {
-      const draft = invoiceSentToVerification({ ...invoice, amount }, "evt");
+      const draft = invoiceSentToVerification({ ...invoice, amount }, "evt", sentAt);
       const net = draft.rows.find((r) => r.account === "3001")!.credit;
       const vat = draft.rows.find((r) => r.account === "2611")!.credit;
       expect(net + vat).toBe(amount);

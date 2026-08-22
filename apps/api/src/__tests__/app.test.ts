@@ -247,6 +247,96 @@ describe("expense claim lifecycle over HTTP", () => {
   });
 });
 
+describe("auto-posting: business events post their own ledger entries", () => {
+  it("sending an invoice and paying it books AR/revenue/VAT then bank/AR, with no manual verification call", async () => {
+    const companyId = newCompanyId();
+    const customer = await request(app).post("/customers").send({ companyId, name: "Ada" }).expect(201);
+    const invoice = await request(app)
+      .post("/invoices")
+      .send({ companyId, customerId: customer.body.customerId, amount: 125000, dueDate: "2026-12-31" })
+      .expect(201);
+    const invoiceId = invoice.body.invoiceId;
+
+    await request(app).post(`/invoices/${invoiceId}/send`).send({ companyId }).expect(200);
+    await request(app).post("/payments").send({ companyId, invoiceId, amount: 125000 }).expect(201);
+
+    const verifications = await request(app)
+      .get(`/accounting/verifications?companyId=${companyId}`)
+      .expect(200);
+    expect(verifications.body).toHaveLength(2);
+
+    const sentEntry = verifications.body.find((v: { description: string }) => v.description.includes("Invoice sent"));
+    expect(sentEntry.rows).toEqual(
+      expect.arrayContaining([
+        { account: "1510", debit: 125000, credit: 0 },
+        { account: "3001", debit: 0, credit: 100000 },
+        { account: "2611", debit: 0, credit: 25000 },
+      ]),
+    );
+    const paymentEntry = verifications.body.find((v: { description: string }) => v.description.includes("Payment received"));
+    expect(paymentEntry.rows).toEqual(
+      expect.arrayContaining([
+        { account: "1930", debit: 125000, credit: 0 },
+        { account: "1510", debit: 0, credit: 125000 },
+      ]),
+    );
+
+    const trialBalance = await request(app).get(`/accounting/trial-balance?companyId=${companyId}`).expect(200);
+    expect(trialBalance.body.balanced).toBe(true);
+  });
+
+  it("approving and paying a bill books the ledger without a manual verification call", async () => {
+    const companyId = newCompanyId();
+    const supplier = await request(app).post("/suppliers").send({ companyId, name: "Acme Supplies" }).expect(201);
+    const bill = await request(app)
+      .post("/bills")
+      .send({ companyId, supplierId: supplier.body.supplierId, amount: 62500, dueDate: "2026-12-31" })
+      .expect(201);
+    const billId = bill.body.billId;
+
+    await request(app).post(`/bills/${billId}/approve`).send({ companyId }).expect(200);
+    await request(app).post("/bill-payments").send({ companyId, billId, amount: 62500 }).expect(201);
+
+    const verifications = await request(app)
+      .get(`/accounting/verifications?companyId=${companyId}`)
+      .expect(200);
+    expect(verifications.body).toHaveLength(2);
+
+    const trialBalance = await request(app).get(`/accounting/trial-balance?companyId=${companyId}`).expect(200);
+    expect(trialBalance.body.balanced).toBe(true);
+  });
+
+  it("approving and reimbursing an expense claim books the ledger without a manual verification call", async () => {
+    const companyId = newCompanyId();
+    const claim = await request(app)
+      .post("/expenses")
+      .send({ companyId, claimantName: "Ada Lovelace", description: "Conference travel", amount: 15000 })
+      .expect(201);
+    const expenseClaimId = claim.body.expenseClaimId;
+
+    await request(app).post(`/expenses/${expenseClaimId}/approve`).send({ companyId }).expect(200);
+    await request(app).post("/expense-reimbursements").send({ companyId, expenseClaimId, amount: 15000 }).expect(201);
+
+    const verifications = await request(app)
+      .get(`/accounting/verifications?companyId=${companyId}`)
+      .expect(200);
+    expect(verifications.body).toHaveLength(2);
+    expect(verifications.body.map((v: { rows: unknown }) => v.rows)).toEqual([
+      [
+        { account: "6991", debit: 15000, credit: 0 },
+        { account: "2890", debit: 0, credit: 15000 },
+      ],
+      [
+        { account: "2890", debit: 15000, credit: 0 },
+        { account: "1930", debit: 0, credit: 15000 },
+      ],
+    ]);
+
+    const trialBalance = await request(app).get(`/accounting/trial-balance?companyId=${companyId}`).expect(200);
+    expect(trialBalance.body.balanced).toBe(true);
+  });
+});
+
 describe("GET /events", () => {
   it("returns the raw event log in canonical order", async () => {
     const companyId = newCompanyId();

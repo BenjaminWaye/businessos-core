@@ -73,7 +73,7 @@ describe("posting accounting entries alongside the M2 domain", () => {
     // Translate the InvoiceSent business fact into an accounting entry —
     // this call site is the only place that knows both domains exist.
     let accounting = await replayAccounting(store, COMPANY);
-    const invoiceVerificationDraft = invoiceSentToVerification(invoice, sentEvent.id);
+    const invoiceVerificationDraft = invoiceSentToVerification(invoice, sentEvent.id, sentEvent.occurredAt);
     const invoiceVerification = createVerification(
       accounting,
       { companyId: COMPANY, ...invoiceVerificationDraft },
@@ -112,7 +112,7 @@ describe("posting accounting entries alongside the M2 domain", () => {
     bill = business.bills.find((b) => b.id === bill.id)!;
 
     accounting = await replayAccounting(store, COMPANY);
-    const billVerificationDraft = billApprovedToVerification(bill, approvedEvent.id);
+    const billVerificationDraft = billApprovedToVerification(bill, approvedEvent.id, approvedEvent.occurredAt);
     const billVerification = createVerification(
       accounting,
       { companyId: COMPANY, ...billVerificationDraft },
