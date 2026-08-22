@@ -71,6 +71,17 @@ import {
   suggestTaxTable,
   defaultDeps as payrollDefaultDeps,
 } from "@businessos/payroll";
+import {
+  replayBank,
+  importTransactions,
+  matchTransaction,
+  clearMatch,
+  suggestMatches,
+  parseCsvTransactions,
+  EnableBankingClient,
+  configFromEnv,
+  defaultDeps as bankDefaultDeps,
+} from "@businessos/bank";
 
 export function createApp(pool: Pool): express.Express {
   const store = new EventStore(pool);
@@ -79,6 +90,8 @@ export function createApp(pool: Pool): express.Express {
   const workflowDeps = workflowDefaultDeps();
   const expensesDeps = expensesDefaultDeps();
   const payrollDeps = payrollDefaultDeps();
+  const bankDeps = bankDefaultDeps();
+  const enableBankingConfig = configFromEnv();
   const app = express();
   app.use(express.json());
 
@@ -517,6 +530,103 @@ export function createApp(pool: Pool): express.Express {
     const state = await replayPayroll(store, companyId);
     const payslips = typeof payrollRunId === "string" ? state.payslips.filter((p) => p.payrollRunId === payrollRunId) : state.payslips;
     res.json(payslips);
+  }));
+
+  app.post("/bank/transactions/import-csv", asyncRoute(async (req, res) => {
+    const { companyId, accountCode, csv } = req.body ?? {};
+    const company = requireCompanyId(companyId);
+    if (typeof accountCode !== "string" || !accountCode) throw new HttpError(400, "accountCode is required");
+    if (typeof csv !== "string" || !csv) throw new HttpError(400, "csv is required");
+
+    const rows = parseCsvTransactions(csv);
+    const state = await replayBank(store, company);
+    const draft = importTransactions(state, { companyId: company, accountCode, source: "csv", rows }, bankDeps);
+    await store.append([draft]);
+    res.status(201).json({ imported: draft.payload.transactions.length });
+  }));
+
+  app.get("/bank/transactions", asyncRoute(async (req, res) => {
+    const companyId = requireCompanyId(req.query["companyId"]);
+    const accountCode = req.query["accountCode"];
+    const state = await replayBank(store, companyId);
+    const transactions =
+      typeof accountCode === "string" ? state.transactions.filter((t) => t.accountCode === accountCode) : state.transactions;
+    res.json(transactions);
+  }));
+
+  app.get("/bank/transactions/suggested-matches", asyncRoute(async (req, res) => {
+    const companyId = requireCompanyId(req.query["companyId"]);
+    const [bank, accounting] = await Promise.all([replayBank(store, companyId), replayAccounting(store, companyId)]);
+    res.json(suggestMatches(bank.transactions, accounting.verifications));
+  }));
+
+  app.post("/bank/transactions/:id/match", asyncRoute(async (req, res) => {
+    const { companyId, verificationId } = req.body ?? {};
+    const company = requireCompanyId(companyId);
+    const state = await replayBank(store, company);
+    const transaction = state.transactions.find((t) => t.id === req.params["id"]);
+    if (!transaction) throw new HttpError(404, "bank transaction not found");
+
+    const draft = matchTransaction(transaction, { companyId: company, verificationId }, bankDeps);
+    await store.append([draft]);
+    res.status(200).json({ transactionId: transaction.id, matchedVerificationId: verificationId });
+  }));
+
+  app.post("/bank/transactions/:id/unmatch", asyncRoute(async (req, res) => {
+    const companyId = requireCompanyId(req.body?.companyId);
+    const state = await replayBank(store, companyId);
+    const transaction = state.transactions.find((t) => t.id === req.params["id"]);
+    if (!transaction) throw new HttpError(404, "bank transaction not found");
+
+    const draft = clearMatch(transaction, { companyId }, bankDeps);
+    await store.append([draft]);
+    res.status(200).json({ transactionId: transaction.id, matchedVerificationId: null });
+  }));
+
+  // --- Live bank connection (Enable Banking). Requires ENABLE_BANKING_APP_ID
+  // + ENABLE_BANKING_PRIVATE_KEY; without them these return 501 rather than
+  // silently no-op'ing. See packages/modules/bank/src/enablebanking-client.ts.
+
+  app.post("/bank/connect", asyncRoute(async (req, res) => {
+    if (!enableBankingConfig) throw new HttpError(501, "bank connection is not configured (ENABLE_BANKING_APP_ID/ENABLE_BANKING_PRIVATE_KEY unset)");
+    const { companyId, redirectUrl, country, aspspName } = req.body ?? {};
+    const company = requireCompanyId(companyId);
+    if (!redirectUrl || !country || !aspspName) throw new HttpError(400, "redirectUrl, country, and aspspName are required");
+
+    const client = new EnableBankingClient(enableBankingConfig);
+    const result = await client.startAuthorization({ redirectUrl, country, aspspName, state: company });
+    res.status(200).json(result);
+  }));
+
+  app.post("/bank/sessions", asyncRoute(async (req, res) => {
+    if (!enableBankingConfig) throw new HttpError(501, "bank connection is not configured (ENABLE_BANKING_APP_ID/ENABLE_BANKING_PRIVATE_KEY unset)");
+    const { authorizationCode } = req.body ?? {};
+    if (!authorizationCode) throw new HttpError(400, "authorizationCode is required");
+
+    const client = new EnableBankingClient(enableBankingConfig);
+    const result = await client.createSession(authorizationCode);
+    res.status(200).json(result);
+  }));
+
+  app.post("/bank/accounts/:externalAccountId/sync", asyncRoute(async (req, res) => {
+    if (!enableBankingConfig) throw new HttpError(501, "bank connection is not configured (ENABLE_BANKING_APP_ID/ENABLE_BANKING_PRIVATE_KEY unset)");
+    const { companyId, accountCode, dateFrom } = req.body ?? {};
+    const company = requireCompanyId(companyId);
+    if (!accountCode) throw new HttpError(400, "accountCode is required");
+
+    const client = new EnableBankingClient(enableBankingConfig);
+    const transactions = await client.listTransactions(String(req.params["externalAccountId"]), dateFrom);
+    const rows = transactions.map((t) => ({
+      externalId: t.transactionId,
+      date: t.bookingDate,
+      amount: t.amount,
+      currency: t.currency,
+      description: t.description,
+    }));
+    const state = await replayBank(store, company);
+    const draft = importTransactions(state, { companyId: company, accountCode, source: "enablebanking", rows }, bankDeps);
+    await store.append([draft]);
+    res.status(201).json({ imported: draft.payload.transactions.length });
   }));
 
   app.get("/state", asyncRoute(async (req, res) => {

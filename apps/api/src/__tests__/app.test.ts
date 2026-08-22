@@ -337,6 +337,76 @@ describe("auto-posting: business events post their own ledger entries", () => {
   });
 });
 
+describe("bank feed & reconciliation over HTTP", () => {
+  it("imports a CSV statement, auto-suggests a match against the auto-posted verification, and can be matched/unmatched", async () => {
+    const companyId = newCompanyId();
+    const customer = await request(app).post("/customers").send({ companyId, name: "Ada" }).expect(201);
+    const invoice = await request(app)
+      .post("/invoices")
+      .send({ companyId, customerId: customer.body.customerId, amount: 12500, dueDate: "2026-12-31" })
+      .expect(201);
+    await request(app).post(`/invoices/${invoice.body.invoiceId}/send`).send({ companyId }).expect(200);
+    await request(app).post("/payments").send({ companyId, invoiceId: invoice.body.invoiceId, amount: 12500 }).expect(201);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const csv = `date,description,amount\n${today},Kundinbetalning,125.00`;
+    const imported = await request(app)
+      .post("/bank/transactions/import-csv")
+      .send({ companyId, accountCode: "1930", csv })
+      .expect(201);
+    expect(imported.body).toEqual({ imported: 1 });
+
+    const transactions = await request(app).get(`/bank/transactions?companyId=${companyId}`).expect(200);
+    expect(transactions.body).toHaveLength(1);
+    const transactionId = transactions.body[0].id;
+    expect(transactions.body[0].matchedVerificationId).toBeNull();
+
+    const suggestions = await request(app).get(`/bank/transactions/suggested-matches?companyId=${companyId}`).expect(200);
+    expect(suggestions.body).toHaveLength(1);
+    expect(suggestions.body[0].transactionId).toBe(transactionId);
+    const verificationId = suggestions.body[0].verificationId;
+
+    await request(app)
+      .post(`/bank/transactions/${transactionId}/match`)
+      .send({ companyId, verificationId })
+      .expect(200);
+
+    let after = await request(app).get(`/bank/transactions?companyId=${companyId}`).expect(200);
+    expect(after.body[0].matchedVerificationId).toBe(verificationId);
+
+    await request(app).post(`/bank/transactions/${transactionId}/unmatch`).send({ companyId }).expect(200);
+    after = await request(app).get(`/bank/transactions?companyId=${companyId}`).expect(200);
+    expect(after.body[0].matchedVerificationId).toBeNull();
+  });
+
+  it("re-importing the same CSV is a 400 (already imported), not a duplicate", async () => {
+    const companyId = newCompanyId();
+    const csv = "date,description,amount\n2026-01-15,Card fee,-25.00";
+    await request(app).post("/bank/transactions/import-csv").send({ companyId, accountCode: "1930", csv }).expect(201);
+    const res = await request(app)
+      .post("/bank/transactions/import-csv")
+      .send({ companyId, accountCode: "1930", csv })
+      .expect(400);
+    expect(res.body.error).toMatch(/already imported/);
+  });
+
+  it("matching an unknown transaction is a 404", async () => {
+    const companyId = newCompanyId();
+    await request(app)
+      .post("/bank/transactions/00000000-0000-0000-0000-000000000000/match")
+      .send({ companyId, verificationId: "v1" })
+      .expect(404);
+  });
+
+  it("live bank connection routes are 501 without Enable Banking credentials configured", async () => {
+    const companyId = newCompanyId();
+    await request(app)
+      .post("/bank/connect")
+      .send({ companyId, redirectUrl: "https://example.test/callback", country: "SE", aspspName: "Swedbank" })
+      .expect(501);
+  });
+});
+
 describe("GET /events", () => {
   it("returns the raw event log in canonical order", async () => {
     const companyId = newCompanyId();
